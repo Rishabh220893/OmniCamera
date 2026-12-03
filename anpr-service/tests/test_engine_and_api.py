@@ -113,3 +113,16 @@ def test_provider_selection():
         select_providers("cuda", cpu_only)  # strict: never silently fall back to CPU
     with pytest.raises(ValueError):
         select_providers("tpu", gpu)
+
+
+def test_api_reports_plate_pixel_size_and_optionally_a_crop():
+    engine = make_engine([(10, 20, 110, 60)], [OcrResult("GJ01AB1234", [0.9] * 10, region="India", region_confidence=0.8)])
+    with TestClient(create_app(engine_factory=lambda: engine, api_key=None)) as c:
+        plate = c.post("/v1/anpr", content=jpeg()).json()["plates"][0]
+        assert (plate["width_px"], plate["height_px"]) == (100, 40)
+        assert "crop" not in plate, "crops are only sent when asked for"
+    engine = make_engine([(10, 20, 110, 60)], [OcrResult("GJ01AB1234", [0.9] * 10, region="India", region_confidence=0.8)])
+    with TestClient(create_app(engine_factory=lambda: engine, api_key=None)) as c:
+        plate = c.post("/v1/anpr?crops=1", content=jpeg()).json()["plates"][0]
+        img = cv2.imdecode(np.frombuffer(__import__("base64").b64decode(plate["crop"]), np.uint8), cv2.IMREAD_COLOR)
+        assert img is not None and img.shape[1] >= 100, "the crop is the plate (plus margin), decodable as a JPEG"

@@ -17,7 +17,7 @@ export interface AnalysisResult {
   isUnusualReason?: string;
   detected_plates?: string[];
   watchlistMatches?: string[];
-  plate_reads?: Array<{ plate: string; confidence: number; formatValid: boolean; corrected: boolean }>;
+  plate_reads?: Array<import('./plateMerge').StoredPlateRead>;
   plate_source?: string;
   sentiment?: string;
   /** Findings the analyzers reported beyond the log fields (see server/analytics). Not part of the stored log document. */

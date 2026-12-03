@@ -55,6 +55,7 @@ import { checkFfmpeg, extractFrameWithFfmpeg, extractFrameDetailed, grabFrame, g
 import { createGridGuard, createRedisGridStore, GridRefusedError, PauseError } from './server/gridGuard';
 import { createAnalysisWorker, AnalysisWorker, WorkerCamera } from './server/analysisWorker';
 import { createAnprClient, AnprClient } from './server/anprClient';
+import { assessFrame, boxFractions, readabilityOf, type DiagnosedPlate } from './server/plateReadability';
 import { createMotionGate } from './server/frameGate';
 import { createLocalBackend, JobBackend } from './server/jobBackend';
 import { createBullBackend } from './server/bullBackend';
@@ -307,6 +308,8 @@ async function writeRegistryAudit(
 
 interface FrameAnalysisInput {
   imageBase64: string;
+  /** The same picture at a higher resolution for the plate reader (the scene description does not need it). */
+  plateImageBase64?: string;
   knownFaces?: Array<{ name: string; imageData: string }>;
   watchlist?: string[];
   camera?: {
@@ -335,10 +338,10 @@ const analyzerPipeline = createDefaultPipeline({
   extra: process.env.INFERENCE_SERVICE_URL ? [createRemoteDetectorAnalyzer({ client: createInferenceClient({ url: process.env.INFERENCE_SERVICE_URL, apiKey: process.env.INFERENCE_API_KEY || undefined, timeoutMs: Number(process.env.INFERENCE_TIMEOUT_MS) || 5000 }) })] : [],
 });
 
-async function analyzeFrame({ imageBase64, knownFaces, watchlist, camera }: FrameAnalysisInput) {
+async function analyzeFrame({ imageBase64, plateImageBase64, knownFaces, watchlist, camera }: FrameAnalysisInput) {
   const { result, events, outcomes } = await analyzerPipeline.analyze({
     camera: { ...camera, id: camera?.id ?? 'unknown', name: camera?.name ?? 'Unknown' },
-    frame: { jpeg: Buffer.from(imageBase64, 'base64'), base64: imageBase64 },
+    frame: { jpeg: Buffer.from(imageBase64, 'base64'), base64: imageBase64, ...(plateImageBase64 ? { plateJpeg: Buffer.from(plateImageBase64, 'base64') } : {}) },
     user: { knownFaces: (knownFaces || []).slice(0, 6), watchlist: watchlist || [] },
     now: new Date(),
   });
@@ -1250,7 +1253,7 @@ async function startServer() {
   });
 
   app.post('/api/gemini/analyze-frame', async (req, res) => {
-    const { imageBase64, knownFaces, camera, watchlist } = req.body as Partial<FrameAnalysisInput>;
+    const { imageBase64, plateImageBase64, knownFaces, camera, watchlist } = req.body as Partial<FrameAnalysisInput>;
 
     if (!imageBase64) {
       res.status(400).json({ error: "Parameter 'imageBase64' is required" });
@@ -1258,10 +1261,29 @@ async function startServer() {
     }
 
     try {
-      res.status(200).json(await analyzeFrame({ imageBase64, knownFaces, watchlist, camera }));
+      res.status(200).json(await analyzeFrame({ imageBase64, plateImageBase64, knownFaces, watchlist, camera }));
     } catch (err: unknown) {
       console.error('[GEMINI VISION ERROR]', err);
       res.status(500).json({ error: err instanceof Error ? err.message : 'Frame analysis failed' });
+    }
+  });
+
+  // Plate check: runs the plate reader on one picture and says whether plates can be read from this camera at all
+  // (how many pixels each plate covers). The picture is whatever the caller sends, at its own resolution; nothing is stored.
+  app.post('/api/anpr/diagnose', async (req, res) => {
+    const { imageBase64 } = req.body as { imageBase64?: string };
+    if (!anprClient) { res.status(503).json({ error: 'No plate reader is configured: set ANPR_SERVICE_URL to the ANPR service (docs/anpr-service.md).' }); return; }
+    if (!imageBase64) { res.status(400).json({ error: "Parameter 'imageBase64' is required" }); return; }
+    try {
+      const seen = await anprClient.inspect(Buffer.from(imageBase64, 'base64'));
+      const plates: DiagnosedPlate[] = seen.reads.map((r) => ({
+        text: r.text, confidence: r.confidence, widthPx: r.widthPx ?? r.bbox[2] - r.bbox[0], heightPx: r.heightPx ?? r.bbox[3] - r.bbox[1],
+        readability: readabilityOf(r.widthPx ?? r.bbox[2] - r.bbox[0]), box: boxFractions(r.bbox, seen.image.width, seen.image.height), ...(r.crop ? { crop: r.crop } : {}),
+      }));
+      res.status(200).json({ frame: seen.image, elapsedMs: seen.elapsedMs, device: seen.device ?? null, plates, verdict: assessFrame(seen.image, plates) });
+    } catch (err: unknown) {
+      console.error('[ANPR DIAGNOSE]', err);
+      res.status(502).json({ error: `The plate reader did not answer: ${err instanceof Error ? err.message : 'unknown error'}` });
     }
   });
 

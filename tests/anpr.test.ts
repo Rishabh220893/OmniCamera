@@ -114,3 +114,55 @@ test('circuit breaker: a success resets the failure count; a failed retry re-ope
   await assert.rejects(client.detect(Buffer.from('x')), /down/);               // retry fails → straight back to cool-down
   await assert.rejects(client.detect(Buffer.from('x')), /cool-down/);
 });
+
+import { assessFrame, boxFractions, readabilityOf } from '../server/plateReadability';
+
+test('readability follows plate width in pixels', () => {
+  assert.equal(readabilityOf(140), 'good');
+  assert.equal(readabilityOf(100), 'good');
+  assert.equal(readabilityOf(80), 'marginal');
+  assert.equal(readabilityOf(59), 'poor');
+});
+
+test('the verdict tells a wide scene from a usable one, and says why when nothing is found', () => {
+  assert.equal(assessFrame({ width: 1920, height: 1080 }, [{ widthPx: 130, readability: 'good' }]).level, 'readable');
+  assert.equal(assessFrame({ width: 1920, height: 1080 }, [{ widthPx: 75, readability: 'marginal' }]).level, 'marginal');
+  const small = assessFrame({ width: 1920, height: 1080 }, [{ widthPx: 30, readability: 'poor' }, { widthPx: 40, readability: 'poor' }]);
+  assert.equal(small.level, 'too-small');
+  assert.match(small.headline, /widest 40 px/);
+  const none = assessFrame({ width: 1920, height: 1080 }, []);
+  assert.equal(none.level, 'none-found');
+  assert.match(none.advice.join(' '), /shrunk 3\.0×.*roughly 90\+ px/s, 'names how small a plate the detector can still find at this width');
+  const low = assessFrame({ width: 640, height: 360 }, []);
+  assert.match(low.advice.join(' '), /main stream/, 'a low-resolution picture is flagged as a likely sub-stream');
+});
+
+test('box fractions are clamped to the picture and survive an empty size', () => {
+  assert.deepEqual(boxFractions([100, 50, 300, 150], 1000, 500), [0.1, 0.1, 0.3, 0.3]);
+  assert.deepEqual(boxFractions([-5, 0, 1010, 520], 1000, 500), [0, 0, 1, 1]);
+  assert.deepEqual(boxFractions([1, 1, 2, 2], 0, 0), [0, 0, 0, 0]);
+});
+
+test('a read keeps its box, width and readability, and only the three most confident keep a crop', () => {
+  const r = (text: string, confidence: number) => ({ ...read(text, confidence), bbox: [100, 200, 300, 260] as [number, number, number, number], imageWidth: 1000, imageHeight: 500, widthPx: 200, crop: 'JPEGDATA' });
+  const m = mergePlates([], { reads: [r('AA11AA1111', 0.7), r('BB22BB2222', 0.95), r('CC33CC3333', 0.8), r('DD44DD4444', 0.9)] });
+  const by = Object.fromEntries(m.reads.map((x) => [x.plate, x]));
+  assert.deepEqual(by.BB22BB2222.box, [0.1, 0.4, 0.3, 0.52]);
+  assert.equal(by.BB22BB2222.readability, 'good');
+  assert.equal(by.AA11AA1111.crop, undefined, 'the least confident read drops its crop to keep the log document small');
+  assert.equal(m.reads.filter((x) => x.crop).length, 3);
+});
+
+test('inspect keeps low-confidence reads and reports the picture size', async () => {
+  const client = createAnprClient({
+    url: 'http://x', minConfidence: 0.6,
+    fetchImpl: (async (url: string) => {
+      assert.match(url, /\?crops=1$/);
+      return jsonResponse({ plates: [{ ...raw('GJ01AB1234', 0.3), width_px: 45, height_px: 15, crop: 'abc' }], image: { width: 1920, height: 1080 }, elapsed_ms: 80, device: 'cpu' });
+    }) as unknown as typeof fetch,
+  });
+  const seen = await client.inspect(Buffer.from('x'));
+  assert.equal(seen.reads.length, 1, 'diagnostics show the weak read that detect() would hide');
+  assert.deepEqual([seen.image.width, seen.reads[0].widthPx, seen.reads[0].crop], [1920, 45, 'abc']);
+  assert.equal((await createAnprClient({ url: 'http://x', minConfidence: 0.6, fetchImpl: (async () => jsonResponse({ plates: [raw('GJ01AB1234', 0.3)] })) as unknown as typeof fetch }).detect(Buffer.from('x'))).length, 0);
+});

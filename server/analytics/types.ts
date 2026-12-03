@@ -28,7 +28,8 @@ export interface AnalyzerUserContext {
 
 export interface AnalyzerInput {
   camera: AnalyzerCamera;
-  frame: { jpeg: Buffer; base64: string };
+  /** `plateJpeg`: the same picture at a higher resolution, when the caller has one. The plate reader prefers it: plates need the pixels the scene description does not. */
+  frame: { jpeg: Buffer; base64: string; plateJpeg?: Buffer };
   user: AnalyzerUserContext;
   now: Date;
   /** Aborted when the analyzer's time limit passes; honour it where the work can be cancelled. */

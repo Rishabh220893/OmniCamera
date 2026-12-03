@@ -113,13 +113,13 @@ export function createGeminiSceneAnalyzer(deps: { generate: GenerateFn; log?: Pi
 }
 
 /** The dedicated plate reader. Not required: when it is down the scene analysis still goes through with Gemini's plates. */
-export function createAnprAnalyzer(client: { detect(jpeg: Buffer): Promise<PlateRead[]> }): Analyzer {
+export function createAnprAnalyzer(client: { detect(jpeg: Buffer, opts?: { crops?: boolean }): Promise<PlateRead[]> }): Analyzer {
   return {
     id: 'anpr-plates',
     label: 'Plate reader (ANPR)',
     description: 'Reads vehicle plates with a dedicated detector and OCR. When it answers, its plates replace the ones Gemini guessed.',
     async analyze({ frame }) {
-      return { signals: { reads: await client.detect(frame.jpeg) } };
+      return { signals: { reads: await client.detect(frame.plateJpeg ?? frame.jpeg, { crops: true }) } };
     },
   };
 }

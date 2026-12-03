@@ -9,6 +9,8 @@ import { plannedRecipes, RECIPE_LABEL, type RecipeId } from '../lib/panelTiles';
 import type { TrackAlert } from '../lib/tracking';
 import { captureFrame, setLastFrame } from '../lib/lastFrame';
 import { factsFromAnswer, markOf, shouldRecord, type LiveMark } from '../lib/liveAnalysis';
+import { mergeFeed, platesFromAnswer, type PlateView } from '../lib/plateView';
+import { PlateBoxes, PlateCheckButton, PlateCheckPanel, PlateFeed, type PlateCheckResult } from './PlateOverlay';
 
 const STILL_REFRESH_MS = 4_000;
 const RECIPE_TIMEOUT_MS: Record<RecipeId, number> = { media: 45_000, whep: 25_000, proxy: 60_000, stills: 30_000 };
@@ -93,22 +95,26 @@ function startRecipe(recipe: RecipeId, c: Ctx): Attempt {
 
 const AI_INTERVAL_MS = 10_000;
 const AI_MAX_SIDE = 1024;
+/** The plate reader gets the picture at (nearly) full size: a plate that is 60 px wide on the stream is 32 px after the 1024 px shrink the description uses. */
+const PLATE_MAX_SIDE = 2560;
+/** A box stays over the picture this long after the read: the vehicle moves on, so an old box would sit on the wrong place. */
+const BOX_VISIBLE_MS = 12_000;
 
 /** What the scene analysis said about one frame, as shown in the caption. */
-interface Caption { summary: string; people: number; vehicles: number; plates: string[]; alerts: string[]; unusual: boolean; at: Date; saved?: boolean }
+interface Caption { summary: string; people: number; vehicles: number; plates: string[]; reads: PlateView[]; alerts: string[]; unusual: boolean; at: Date; saved?: boolean }
 
 /** The picture now on screen (the playing video, or the refreshed still) as base64 JPEG, at most 1024 px on the long side. */
-function grabBase64(el: HTMLVideoElement | HTMLImageElement | null): string {
+function grabBase64(el: HTMLVideoElement | HTMLImageElement | null, maxSide = AI_MAX_SIDE, quality = 0.8): string {
   if (!el) throw new Error('There is no picture to analyse yet.');
   const w = el instanceof HTMLVideoElement ? el.videoWidth : el.naturalWidth, h = el instanceof HTMLVideoElement ? el.videoHeight : el.naturalHeight;
   if (!w || !h) throw new Error('There is no picture to analyse yet.');
-  const k = Math.min(1, AI_MAX_SIDE / Math.max(w, h));
+  const k = Math.min(1, maxSide / Math.max(w, h));
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(w * k); canvas.height = Math.round(h * k);
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas unavailable');
   ctx.drawImage(el, 0, 0, canvas.width, canvas.height);
-  const b64 = canvas.toDataURL('image/jpeg', 0.8).split(',')[1];
+  const b64 = canvas.toDataURL('image/jpeg', quality).split(',')[1];
   if (!b64) throw new Error('Could not capture the picture.');
   return b64;
 }
@@ -142,6 +148,13 @@ export default function CameraOverlay({ camera, streamAccessEmail, streamAccessP
   const [aiBusy, setAiBusy] = useState(false);
   const [caption, setCaption] = useState<Caption | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [feed, setFeed] = useState<Array<PlateView & { at: number }>>([]);
+  const [aspect, setAspect] = useState(16 / 9);
+  const [, setClock] = useState(0);
+  const [checkBusy, setCheckBusy] = useState(false);
+  const [check, setCheck] = useState<PlateCheckResult | null>(null);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const [checkOpen, setCheckOpen] = useState(false);
   const [steps, setSteps] = useState<Step[]>([]);
   const [still, setStill] = useState<string | null>(null);
   const [playing, setPlaying] = useState<RecipeId | null>(null);
@@ -238,7 +251,7 @@ export default function CameraOverlay({ camera, streamAccessEmail, streamAccessP
     return () => window.removeEventListener('keydown', onKey);
   }, [close]);
   useEffect(() => {
-    setCaption(null); setAiError(null);
+    setCaption(null); setAiError(null); setFeed([]);
     markRef.current = null; // the first answer of a new run is always saved
     if (!aiOn) return;
     let stopped = false;
@@ -248,16 +261,21 @@ export default function CameraOverlay({ camera, streamAccessEmail, streamAccessP
       if (playingRef.current) {
         setAiBusy(true);
         try {
-          const jpeg = grabBase64(playingRef.current === 'stills' ? stillRef.current : videoRef.current);
+          const el = playingRef.current === 'stills' ? stillRef.current : videoRef.current;
+          const jpeg = grabBase64(el);
+          const plateJpeg = grabBase64(el, PLATE_MAX_SIDE, 0.85);
           const res = await fetch('/api/gemini/analyze-frame', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ imageBase64: jpeg, knownFaces: [], watchlist: [], camera: { id: camera.id, name: camera.name, sensitivity: camera.sensitivity, peopleThreshold: camera.peopleThreshold, vehicleThreshold: camera.vehicleThreshold, suspiciousRules: camera.suspiciousRules, aiAnalysis: camera.aiAnalysis } }),
+            body: JSON.stringify({ imageBase64: jpeg, plateImageBase64: plateJpeg === jpeg ? undefined : plateJpeg, knownFaces: [], watchlist: [], camera: { id: camera.id, name: camera.name, sensitivity: camera.sensitivity, peopleThreshold: camera.peopleThreshold, vehicleThreshold: camera.vehicleThreshold, suspiciousRules: camera.suspiciousRules, aiAnalysis: camera.aiAnalysis } }),
           });
           if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error || `The analysis answered ${res.status}.`);
           const d = await res.json();
           if (!stopped) {
+            const reads = platesFromAnswer(d);
+            if (el instanceof HTMLVideoElement ? el.videoWidth && el.videoHeight : el instanceof HTMLImageElement && el.naturalWidth) setAspect(el instanceof HTMLVideoElement ? el.videoWidth / el.videoHeight : el.naturalWidth / el.naturalHeight);
+            if (reads.length > 0) setFeed((f) => mergeFeed(f, reads, Date.now()));
             setCaption({
-              summary: String(d.summary ?? '').trim() || 'Nothing to report.', people: Number(d.counts?.people) || 0, vehicles: Number(d.counts?.vehicles) || 0,
+              reads, summary: String(d.summary ?? '').trim() || 'Nothing to report.', people: Number(d.counts?.people) || 0, vehicles: Number(d.counts?.vehicles) || 0,
               plates: Array.isArray(d.detected_plates) ? d.detected_plates.map(String).slice(0, 4) : [], alerts: Array.isArray(d.alerts) ? d.alerts.map(String).slice(0, 3) : [], unusual: !!d.isUnusual, at: new Date(),
             });
             setAiError(null);
@@ -276,6 +294,26 @@ export default function CameraOverlay({ camera, streamAccessEmail, streamAccessP
     void tick();
     return () => { stopped = true; if (timer) clearTimeout(timer); setAiBusy(false); };
   }, [aiOn, camera.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Redraws once a second while a box is showing, so it disappears when it gets old.
+  useEffect(() => {
+    if (!caption || caption.reads.length === 0) return;
+    const t = setInterval(() => setClock((c) => c + 1), 1000);
+    return () => clearInterval(t);
+  }, [caption]);
+
+  const runPlateCheck = useCallback(async () => {
+    setCheckOpen(true); setCheckBusy(true); setCheckError(null); setCheck(null);
+    try {
+      const el = playingRef.current === 'stills' ? stillRef.current : videoRef.current;
+      const jpeg = grabBase64(el, PLATE_MAX_SIDE, 0.85);
+      const res = await fetch('/api/anpr/diagnose', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ imageBase64: jpeg }) });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error((body as { error?: string }).error || `The plate check answered ${res.status}.`);
+      setCheck({ ...(body as Omit<PlateCheckResult, 'image'>), image: `data:image/jpeg;base64,${jpeg}`, plates: ((body as { plates: Array<Record<string, unknown>> }).plates).map((p) => ({ ...p, plate: String(p.text) })) as PlateCheckResult['plates'] });
+    } catch (e) { setCheckError(e instanceof Error ? e.message : 'The plate check failed.'); }
+    finally { setCheckBusy(false); }
+  }, []);
 
   const allFailed = recipes !== null && steps.length > 0 && steps.every((s) => s.state === 'failed');
   const title = (camId ?? camera.name).toUpperCase();
@@ -323,6 +361,11 @@ export default function CameraOverlay({ camera, streamAccessEmail, streamAccessP
             AI {aiOn ? 'on' : 'off'}
           </button>
         )}
+
+        {playing && <PlateCheckButton busy={checkBusy} onClick={() => void runPlateCheck()} />}
+        {playing && aiOn && caption && caption.reads.length > 0 && Date.now() - caption.at.getTime() < BOX_VISIBLE_MS && <PlateBoxes reads={caption.reads} aspect={aspect} />}
+        {playing && aiOn && <PlateFeed feed={feed} />}
+        {checkOpen && playing && <PlateCheckPanel result={check} error={checkError} onClose={() => setCheckOpen(false)} />}
 
         {aiOn && playing && (aiError || caption || aiBusy) && (
           <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 w-[min(90%,52rem)] pointer-events-none" data-testid="overlay-caption" aria-live="polite">

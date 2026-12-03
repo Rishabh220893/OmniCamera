@@ -41,6 +41,39 @@ Environment: `ANPR_DEVICE` (`auto`|`cuda`|`cpu`), `ANPR_API_KEY`, `ANPR_DETECTOR
 
 Then on the main server: `ANPR_SERVICE_URL=https://<where-it-runs>`, `ANPR_API_KEY=<same secret>`.
 
+## Run it on your own computer (macOS or Linux, no GPU)
+
+Two terminals. The service downloads its two small models (about 13 MB) the first time it starts.
+
+```bash
+cd anpr-service
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+ANPR_DEVICE=cpu uvicorn anpr_service.main:app --port 8000      # check: curl localhost:8000/healthz
+```
+
+```bash
+# a second terminal, in the repository root
+ANPR_SERVICE_URL=http://localhost:8000 npm run dev
+```
+
+Python 3.10 to 3.13 works. Verified on Linux x86 (CPU), including all service tests and a request through the Node server; **not tried on a Mac**, so on Apple Silicon expect `pip` to fetch the arm64 `onnxruntime` wheel and tell us if it does not. `ANPR_API_KEY` can stay unset on localhost.
+
+## Can plates be read on this camera? (Plate check)
+
+Plate OCR needs pixels. Rule of thumb used by the app: a plate **100+ px wide** reads reliably, **60 to 99 px** is borderline, **under 60 px** is not trustworthy; the detector also shrinks every picture to 640 px wide, so a plate has to survive that shrink to be found at all. These thresholds are guidance, not a measurement on your cameras (`server/plateReadability.ts`).
+
+- **Full-screen camera view → Plate check** (top left): checks the picture on screen at full resolution and shows each plate it found boxed, with the plate cut out, its width in pixels, and a verdict (*readable / borderline / too small / none found*) with advice (for example "this looks like a low-resolution sub-stream").
+- API: `POST /api/anpr/diagnose` with `{ "imageBase64": "<JPEG>" }` returns `frame`, `plates` (text, confidence, `widthPx`, `readability`, `box` as fractions of the picture, `crop`), `elapsedMs` and `verdict`. Nothing is stored. `503` when `ANPR_SERVICE_URL` is not set.
+
+## Plates on screen
+
+With **AI on** in the full-screen view: a box with the plate text and confidence is drawn on the picture for 12 seconds after each read (green clear, amber borderline, red too small), and a **Plates read** list on the left shows each plate with its cropped image, confidence, pixel width and time.
+
+Each stored plate read now also carries `box`, `widthPx`, `readability` and (for the three most confident reads of a frame) a small `crop` (JPEG, at most 240 px wide), so the same data can be shown anywhere the log is shown.
+
+**Full-resolution frames for the plate reader.** The browser used to shrink every picture to 1024 px on the long side before analysis, which also shrank the plates (a plate 60 px wide in a 1080p stream became 32 px). The full-screen view now sends the scene description the small picture and the plate reader a second copy of up to 2560 px (`plateImageBase64` on `/api/gemini/analyze-frame`). The server-side worker already used the frame at the stream's own size. The main browser loop in `App.tsx` still shrinks to 1024 px; it is not changed yet.
+
 ## The API key (`ANPR_API_KEY`)
 
 **It has nothing to do with the GPU.** It is a shared password that stops strangers from using your ANPR service (and its compute). You invent it — there is nothing to sign up for.

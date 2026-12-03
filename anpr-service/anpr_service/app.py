@@ -1,4 +1,5 @@
 """HTTP API: POST a JPEG/PNG, get back the license plates in it."""
+import base64
 import hmac
 import logging
 import os
@@ -15,6 +16,25 @@ from .engine import PlateEngine, build_default_engine
 
 log = logging.getLogger("anpr")
 MAX_IMAGE_BYTES = int(os.environ.get("ANPR_MAX_IMAGE_BYTES", str(12 * 1024 * 1024)))
+
+
+CROP_MAX_WIDTH = 240   # px; enough to see the plate as read, small enough to store with a log entry (~4-8 KB)
+
+
+def plate_crop_b64(frame: np.ndarray, bbox: tuple[int, int, int, int]) -> str | None:
+    """The plate (with a little margin) as a small JPEG, base64. None if the box is empty."""
+    h, w = frame.shape[:2]
+    x1, y1, x2, y2 = bbox
+    mx, my = max(2, int((x2 - x1) * 0.06)), max(2, int((y2 - y1) * 0.15))
+    x1, y1, x2, y2 = max(0, x1 - mx), max(0, y1 - my), min(w, x2 + mx), min(h, y2 + my)
+    if x2 - x1 < 2 or y2 - y1 < 2:
+        return None
+    crop = frame[y1:y2, x1:x2]
+    if crop.shape[1] > CROP_MAX_WIDTH:
+        k = CROP_MAX_WIDTH / crop.shape[1]
+        crop = cv2.resize(crop, (CROP_MAX_WIDTH, max(1, int(crop.shape[0] * k))), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    return base64.b64encode(buf.tobytes()).decode("ascii") if ok else None
 
 
 def create_app(engine_factory: Callable[[], PlateEngine] = build_default_engine, api_key: str | None = None) -> FastAPI:
@@ -42,7 +62,7 @@ def create_app(engine_factory: Callable[[], PlateEngine] = build_default_engine,
     # Inference runs in a worker thread so concurrent requests overlap on the
     # ONNX sessions instead of blocking the event loop.
     @app.post("/v1/anpr", dependencies=[Depends(require_key)])
-    async def anpr(request: Request):
+    async def anpr(request: Request, crops: int = 0):
         body = await request.body()
         if not body:
             raise HTTPException(status_code=400, detail="Request body must be a JPEG or PNG image")
@@ -64,6 +84,10 @@ def create_app(engine_factory: Callable[[], PlateEngine] = build_default_engine,
                     "detection_confidence": round(r.detection_confidence, 4),
                     "bbox": list(r.bbox), "region": r.region,
                     "format_valid": r.format_valid, "corrected": r.corrected,
+                    # How many pixels the plate really occupied in the image we were given: this, not the
+                    # camera's nominal resolution, decides whether a plate can be read.
+                    "width_px": int(r.bbox[2] - r.bbox[0]), "height_px": int(r.bbox[3] - r.bbox[1]),
+                    **({"crop": plate_crop_b64(frame, r.bbox)} if crops else {}),
                 }
                 for r in reads
             ],
