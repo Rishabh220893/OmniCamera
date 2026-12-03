@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Loader2, ScanSearch, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { containRect, coverRect, readabilityLabel, type PlateView } from '../lib/plateView';
-import { setPlateBoxesEnabled, usePlateScan, usePlateScanStore } from '../lib/plateScan';
+import { setPlateBoxesEnabled, usePlateScan, usePlateScanStore, type TileScan } from '../lib/plateScan';
 
 const tone = (r?: PlateView['readability']) => (r === 'poor' ? 'border-red-400 text-red-200 bg-red-950/70' : r === 'marginal' ? 'border-amber-400 text-amber-200 bg-amber-950/70' : 'border-emerald-400 text-emerald-100 bg-emerald-950/70');
 
@@ -114,7 +114,7 @@ export function PlateCheckPanel({ result, error, onClose }: { result: PlateCheck
  */
 export function PlateLayer({ rootRef, active, layout }: { rootRef: React.RefObject<HTMLElement | null>; active: boolean; layout: 'focus' | 'grid' }) {
   const interval = layout === 'focus' ? 3_000 : 6_000;
-  const { result, feed } = usePlateScan({ rootRef, active, intervalMs: interval });
+  const { result, feed, scan } = usePlateScan({ rootRef, active, intervalMs: interval });
   const [, setTick] = useState(0);
   const has = !!result && result.reads.length > 0;
   useEffect(() => {
@@ -127,7 +127,8 @@ export function PlateLayer({ rootRef, active, layout }: { rootRef: React.RefObje
   return (
     <>
       {fresh && <PlateBoxes reads={result!.reads} aspect={result!.aspect} fit="cover" compact={layout !== 'focus'} />}
-      {layout === 'focus' && <PlateFeed feed={feed} className="bottom-auto top-3 w-56" />}
+      {layout === 'focus' && <PlateFeed feed={feed} className="bottom-11 w-56" />}
+      {layout === 'focus' && <ScanChip scan={scan} />}
     </>
   );
 }
@@ -144,4 +145,21 @@ export function PlateBoxesToggle() {
       <span className={cn('w-1.5 h-1.5 rounded-full', !enabled ? 'bg-slate-400' : state === 'ready' ? 'bg-emerald-500' : state === 'unknown' ? 'bg-slate-400' : 'bg-amber-500')} />
     </button>
   );
+}
+
+/** One line on the Focus tile saying what the plate scan is doing, so "no boxes" is never a mystery. */
+export function scanText(scan: TileScan): { text: string; warn: boolean } {
+  switch (scan.kind) {
+    case 'starting': return { text: 'Plate scan: starting…', warn: false };
+    case 'no-picture': return { text: 'Plate scan: waiting for a picture from this camera', warn: false };
+    case 'ok': return { text: `Plate scan ${new Date(scan.at).toLocaleTimeString()}: ${scan.count === 0 ? 'no plates found (too small, too far, or none in view)' : `${scan.count} plate${scan.count === 1 ? '' : 's'}`}`, warn: false };
+    case 'blocked': return { text: "Plate scan blocked: the browser will not let the app read this stream's picture (cross-origin). Use the full-screen Plate check, or tell the developer.", warn: true };
+    case 'not-configured': return { text: 'Plate scan off: the server has no plate reader (ANPR_SERVICE_URL)', warn: true };
+    case 'error': return { text: `Plate reader error: ${scan.message}`, warn: true };
+  }
+}
+
+function ScanChip({ scan }: { scan: TileScan }) {
+  const { text, warn } = scanText(scan);
+  return <p className={cn('absolute left-3 bottom-3 z-10 max-w-[70%] rounded-md px-2 py-1 text-[10px] leading-snug backdrop-blur', warn ? 'bg-amber-950/80 text-amber-200 border border-amber-500/40' : 'bg-black/60 text-white/75')} data-testid="plate-scan-status" role="status">{text}</p>;
 }

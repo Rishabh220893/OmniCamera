@@ -72,6 +72,17 @@ async function readPlates(imageBase64: string): Promise<unknown> {
 
 export interface ScanResult { reads: PlateView[]; aspect: number; at: number }
 
+/** What one tile's scanning is doing, in words a person can act on (shown on the Focus tile). */
+export type TileScan = { kind: 'starting' } | { kind: 'no-picture' } | { kind: 'ok'; at: number; count: number } | { kind: 'blocked' } | { kind: 'not-configured' } | { kind: 'error'; message: string };
+
+/** The state a failed scan puts a tile in. A canvas that the browser refuses to read is the usual reason on a cross-origin stream. */
+export function scanFailure(e: unknown): TileScan {
+  const err = e as { name?: string; message?: string } | null;
+  if (err?.name === 'SecurityError') return { kind: 'blocked' };
+  if (err?.message === 'not configured') return { kind: 'not-configured' };
+  return { kind: 'error', message: err?.message || 'scan failed' };
+}
+
 /** Next wait after `fails` failed scans in a row: the interval, doubling up to a minute. */
 export function backoffMs(intervalMs: number, fails: number): number { return Math.min(60_000, intervalMs * 2 ** Math.min(fails, 6)); }
 
@@ -79,6 +90,7 @@ export function usePlateScan({ rootRef, active, intervalMs }: { rootRef: RefObje
   const { enabled } = usePlateScanStore();
   const [result, setResult] = useState<ScanResult | null>(null);
   const [feed, setFeed] = useState<Array<PlateView & { at: number }>>([]);
+  const [scan, setScan] = useState<TileScan>({ kind: 'starting' });
   useEffect(() => {
     if (!enabled || !active) { setResult(null); return; }
     let stopped = false, timer: ReturnType<typeof setTimeout> | undefined, fails = 0, lastVideoTime = -1;
@@ -90,23 +102,25 @@ export function usePlateScan({ rootRef, active, intervalMs }: { rootRef: RefObje
         try {
           const root = rootRef.current, pic = root ? findPicture(root) : null;
           // A paused or frozen video has nothing new to read.
-          if (pic instanceof HTMLVideoElement && pic.currentTime === lastVideoTime) wait = intervalMs;
-          else if (pic) {
+          if (!pic) setScan({ kind: 'no-picture' });
+          else if (pic instanceof HTMLVideoElement && pic.currentTime === lastVideoTime) wait = intervalMs;
+          else {
             if (pic instanceof HTMLVideoElement) lastVideoTime = pic.currentTime;
             const { base64, aspect } = captureJpeg(pic);
             const body = await inSlot(() => readPlates(base64));
             if (stopped) return;
             const reads = platesFromAnswer(body), at = Date.now();
             setResult({ reads, aspect, at });
+            setScan({ kind: 'ok', at, count: reads.length });
             if (reads.length > 0) setFeed((f) => mergeFeed(f, reads, at));
             fails = 0;
           }
-        } catch { fails++; wait = backoffMs(intervalMs, fails); }
+        } catch (e) { fails++; wait = backoffMs(intervalMs, fails); setScan(scanFailure(e)); }
       }
       if (!stopped) timer = setTimeout(() => void tick(), wait);
     };
     timer = setTimeout(() => void tick(), 500 + Math.random() * intervalMs); // staggered, so the tiles do not all scan together
     return () => { stopped = true; if (timer) clearTimeout(timer); };
   }, [enabled, active, intervalMs, rootRef]);
-  return { result, feed };
+  return { result, feed, scan };
 }

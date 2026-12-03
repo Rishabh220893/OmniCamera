@@ -59,3 +59,11 @@ test('failed plate scans back off: the interval, doubling, never more than a min
   assert.equal(backoffMs(6000, 3), 48000);
   assert.equal(backoffMs(6000, 20), 60000);
 });
+
+import { scanFailure } from '../src/lib/plateScan';
+
+test('a failed scan is reported in terms of its cause', () => {
+  assert.deepEqual(scanFailure({ name: 'SecurityError', message: 'tainted' }), { kind: 'blocked' });
+  assert.deepEqual(scanFailure(new Error('not configured')), { kind: 'not-configured' });
+  assert.deepEqual(scanFailure(new Error('ANPR service responded 500')), { kind: 'error', message: 'ANPR service responded 500' });
+});
