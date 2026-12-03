@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, ScanSearch, X } from 'lucide-react';
 import { cn } from '../lib/utils';
-import { containRect, readabilityLabel, type PlateView } from '../lib/plateView';
+import { containRect, coverRect, readabilityLabel, type PlateView } from '../lib/plateView';
+import { setPlateBoxesEnabled, usePlateScan, usePlateScanStore } from '../lib/plateScan';
 
 const tone = (r?: PlateView['readability']) => (r === 'poor' ? 'border-red-400 text-red-200 bg-red-950/70' : r === 'marginal' ? 'border-amber-400 text-amber-200 bg-amber-950/70' : 'border-emerald-400 text-emerald-100 bg-emerald-950/70');
 
 /** Boxes over the picture shown "contain" inside its parent. `aspect` is the picture's width / height. */
-export function PlateBoxes({ reads, aspect, label = true }: { reads: PlateView[]; aspect: number; label?: boolean }) {
+export function PlateBoxes({ reads, aspect, label = true, fit = 'contain', compact = false }: { reads: PlateView[]; aspect: number; label?: boolean; fit?: 'contain' | 'cover'; compact?: boolean }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   useEffect(() => {
@@ -18,16 +19,18 @@ export function PlateBoxes({ reads, aspect, label = true }: { reads: PlateView[]
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const r = containRect(size.w, size.h, aspect);
+  const r = (fit === 'cover' ? coverRect : containRect)(size.w, size.h, aspect);
   return (
-    <div ref={ref} className="absolute inset-0 pointer-events-none" data-testid="plate-boxes">
+    <div ref={ref} className="absolute inset-0 pointer-events-none overflow-hidden z-10" data-testid="plate-boxes">
       <div className="absolute" style={{ left: r.left, top: r.top, width: r.width, height: r.height }}>
         {reads.filter((p) => p.box).map((p) => {
           const [x1, y1, x2, y2] = p.box!;
+          // A box near the top edge would push its label out of view: put the label under it instead.
+          const labelBelow = r.top + y1 * r.height < 22;
           return (
             <div key={p.plate} className={cn('absolute border-2 rounded-[3px]', p.readability === 'poor' ? 'border-red-400' : p.readability === 'marginal' ? 'border-amber-400' : 'border-emerald-400')}
               style={{ left: `${x1 * 100}%`, top: `${y1 * 100}%`, width: `${(x2 - x1) * 100}%`, height: `${(y2 - y1) * 100}%` }}>
-              {label && <span className={cn('absolute left-[-2px] bottom-full mb-0.5 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-mono font-bold border', tone(p.readability))}>{p.plate} · {Math.round(p.confidence * 100)}%</span>}
+              {label && <span className={cn('absolute left-[-2px] whitespace-nowrap rounded font-mono font-bold border', labelBelow ? 'top-full mt-0.5' : 'bottom-full mb-0.5', compact ? 'px-1 text-[9px]' : 'px-1.5 py-0.5 text-[11px]', tone(p.readability))}>{p.plate}{compact ? '' : ` · ${Math.round(p.confidence * 100)}%`}</span>}
             </div>
           );
         })}
@@ -37,10 +40,10 @@ export function PlateBoxes({ reads, aspect, label = true }: { reads: PlateView[]
 }
 
 /** The plates read on this camera during this visit, each with the plate cut out of the picture. */
-export function PlateFeed({ feed }: { feed: Array<PlateView & { at: number }> }) {
+export function PlateFeed({ feed, className }: { feed: Array<PlateView & { at: number }>; className?: string }) {
   if (feed.length === 0) return null;
   return (
-    <div className="absolute left-3 bottom-3 z-10 w-64 max-h-[55%] overflow-y-auto rounded-xl bg-black/75 border border-white/15 backdrop-blur-md p-2 space-y-1.5" data-testid="plate-feed" aria-label="Plates read on this camera">
+    <div className={cn('absolute left-3 bottom-3 z-10 w-64 max-h-[55%] overflow-y-auto rounded-xl bg-black/75 border border-white/15 backdrop-blur-md p-2 space-y-1.5', className)} data-testid="plate-feed" aria-label="Plates read on this camera">
       <p className="px-1 text-[10px] uppercase tracking-wide text-white/50">Plates read</p>
       {feed.map((p) => (
         <div key={p.plate} className="flex items-center gap-2 rounded-lg bg-white/5 p-1.5" data-testid="plate-feed-item">
@@ -102,5 +105,43 @@ export function PlateCheckPanel({ result, error, onClose }: { result: PlateCheck
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * The plate boxes of one Feed tile (Focus, 1+5 Matrix, Wall Grid): scans the picture the tile shows with the plate reader alone (no AI
+ * description) and draws a box with the plate text on each plate it reads. `rootRef` is the tile; the picture is whatever video or still it holds.
+ */
+export function PlateLayer({ rootRef, active, layout }: { rootRef: React.RefObject<HTMLElement | null>; active: boolean; layout: 'focus' | 'grid' }) {
+  const interval = layout === 'focus' ? 3_000 : 6_000;
+  const { result, feed } = usePlateScan({ rootRef, active, intervalMs: interval });
+  const [, setTick] = useState(0);
+  const has = !!result && result.reads.length > 0;
+  useEffect(() => {
+    if (!has) return;
+    const t = setInterval(() => setTick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [has]);
+  // A scan that is older than three intervals (the tile stopped, the camera froze) no longer says where a plate is.
+  const fresh = has && Date.now() - result!.at < interval * 3 + 5_000;
+  return (
+    <>
+      {fresh && <PlateBoxes reads={result!.reads} aspect={result!.aspect} fit="cover" compact={layout !== 'focus'} />}
+      {layout === 'focus' && <PlateFeed feed={feed} className="bottom-auto top-3 w-56" />}
+    </>
+  );
+}
+
+/** The switch for the plate boxes on every Feed tile, with what the plate reader is doing. */
+export function PlateBoxesToggle() {
+  const { enabled, state, message } = usePlateScanStore();
+  const note = !enabled ? 'Plate boxes are off' : state === 'not-configured' ? 'No plate reader is set up on the server (ANPR_SERVICE_URL)' : state === 'error' ? `The plate reader is not answering: ${message}` : state === 'ready' ? 'Reading plates on the cameras you see' : 'Plate boxes are on';
+  return (
+    <button onClick={() => setPlateBoxesEnabled(!enabled)} aria-pressed={enabled} title={note} data-testid="plate-boxes-toggle"
+      className={cn('btn-ghost !px-3 !py-1.5 !rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all active:scale-95 whitespace-nowrap border', enabled ? 'bg-surface text-ink border-border shadow-xs' : 'text-ink-muted border-transparent')}>
+      <ScanSearch className="w-3.5 h-3.5" strokeWidth={1.75} />
+      <span className="hidden sm:inline">Plates</span>
+      <span className={cn('w-1.5 h-1.5 rounded-full', !enabled ? 'bg-slate-400' : state === 'ready' ? 'bg-emerald-500' : state === 'unknown' ? 'bg-slate-400' : 'bg-amber-500')} />
+    </button>
   );
 }

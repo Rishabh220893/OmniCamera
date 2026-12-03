@@ -68,6 +68,8 @@ Plate OCR needs pixels. Rule of thumb used by the app: a plate **100+ px wide** 
 
 ## Plates on screen
 
+**Feed tiles (Focus, 1+5 Matrix, Wall Grid).** Every visible tile scans its own picture for plates and draws a box with the plate text (compact in small tiles; the Focus tile also lists the plates read). It uses the plate reader alone through `POST /api/anpr/read` (no AI description, nothing stored): every 3 s for the focused camera, every 6 s for the others, at most two requests at once, backing off when a tile fails. The **Plates** switch beside the view buttons turns it on or off (remembered in the browser); its dot is green when the plate reader answers and amber when it does not. If the server has no `ANPR_SERVICE_URL` the app stops asking for five minutes. A box is shown while its scan is recent, so it disappears once the vehicle has gone. Plates seen this way are **not** saved as sightings or checked against the watchlist; that still happens in the AI analysis (full-screen view with AI on, the analysis loop, or the server worker). Python 3.10 or newer is needed for the service (macOS's built-in 3.9 is too old).
+
 With **AI on** in the full-screen view: a box with the plate text and confidence is drawn on the picture for 12 seconds after each read (green clear, amber borderline, red too small), and a **Plates read** list on the left shows each plate with its cropped image, confidence, pixel width and time.
 
 Each stored plate read now also carries `box`, `widthPx`, `readability` and (for the three most confident reads of a frame) a small `crop` (JPEG, at most 240 px wide), so the same data can be shown anywhere the log is shown.

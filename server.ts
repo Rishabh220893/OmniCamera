@@ -55,6 +55,7 @@ import { checkFfmpeg, extractFrameWithFfmpeg, extractFrameDetailed, grabFrame, g
 import { createGridGuard, createRedisGridStore, GridRefusedError, PauseError } from './server/gridGuard';
 import { createAnalysisWorker, AnalysisWorker, WorkerCamera } from './server/analysisWorker';
 import { createAnprClient, AnprClient } from './server/anprClient';
+import { mergePlates } from './server/plateMerge';
 import { assessFrame, boxFractions, readabilityOf, type DiagnosedPlate } from './server/plateReadability';
 import { createMotionGate } from './server/frameGate';
 import { createLocalBackend, JobBackend } from './server/jobBackend';
@@ -1265,6 +1266,19 @@ async function startServer() {
     } catch (err: unknown) {
       console.error('[GEMINI VISION ERROR]', err);
       res.status(500).json({ error: err instanceof Error ? err.message : 'Frame analysis failed' });
+    }
+  });
+
+  // Plates in one picture, for the boxes on the Feed tiles: the plate reader alone (no AI description). Nothing is stored.
+  app.post('/api/anpr/read', async (req, res) => {
+    const { imageBase64 } = req.body as { imageBase64?: string };
+    if (!anprClient) { res.status(503).json({ error: 'No plate reader is configured: set ANPR_SERVICE_URL.' }); return; }
+    if (!imageBase64) { res.status(400).json({ error: "Parameter 'imageBase64' is required" }); return; }
+    try {
+      const reads = await anprClient.detect(Buffer.from(imageBase64, 'base64'), { crops: true });
+      res.status(200).json({ plate_reads: mergePlates([], { reads }).reads });
+    } catch (err: unknown) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'The plate reader did not answer' });
     }
   });
 

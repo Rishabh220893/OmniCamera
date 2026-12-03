@@ -37,3 +37,25 @@ test('the feed keeps the newest read of each plate and does not lose its crop to
   assert.equal(feed[0].at, 2);
   assert.equal(mergeFeed(Array.from({ length: 8 }, (_, i) => ({ plate: `P${i}`, confidence: 1, at: 0 })), [{ plate: 'NEW', confidence: 1 }], 3).length, 8, 'capped');
 });
+
+import { coverRect } from '../src/lib/plateView';
+import { backoffMs } from '../src/lib/plateScan';
+
+test('a picture shown cover fills the tile and the overflow is cropped, so a box has to be mapped through the cropped rectangle', () => {
+  // A 16:9 picture in a square tile: scaled to the tile's height, cropped left and right.
+  const r = coverRect(100, 100, 16 / 9);
+  assert.ok(Math.abs(r.width - 177.78) < 0.01 && r.height === 100 && r.top === 0 && Math.abs(r.left + 38.89) < 0.01);
+  // A plate at the picture's horizontal centre stays at the tile's centre.
+  const x = r.left + 0.5 * r.width; assert.ok(Math.abs(x - 50) < 1e-9);
+  assert.deepEqual(coverRect(1600, 900, 16 / 9), { left: 0, top: 0, width: 1600, height: 900 });
+  const tallPicture = coverRect(200, 100, 1); // square picture in a wide tile: fills the width, cropped top and bottom
+  assert.deepEqual(tallPicture, { left: 0, top: -50, width: 200, height: 200 });
+  assert.deepEqual(coverRect(0, 0, 1.7), { left: 0, top: 0, width: 0, height: 0 });
+});
+
+test('failed plate scans back off: the interval, doubling, never more than a minute', () => {
+  assert.equal(backoffMs(6000, 0), 6000);
+  assert.equal(backoffMs(6000, 1), 12000);
+  assert.equal(backoffMs(6000, 3), 48000);
+  assert.equal(backoffMs(6000, 20), 60000);
+});

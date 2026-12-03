@@ -1,4 +1,4 @@
-import { MutableRefObject, useEffect, useMemo, useState } from 'react';
+import { MutableRefObject, useEffect, useMemo, useRef, useState } from 'react';
 import { isFreshLog } from '../lib/incidentUtils';
 import { summariseAnalysis } from '../lib/analysisStatus';
 import { motion } from 'motion/react';
@@ -13,6 +13,7 @@ import { sortByGridHealth } from '../lib/cameraHealth';
 import { useMediaConfig, mediaFailedCameras, mediaPathId } from '../lib/mediaServer';
 import { CameraConfig, LogEntry, CameraMediaRefs, TabId, ViewMode } from '../types';
 import CameraFeed, { FeedStatus } from './CameraFeed';
+import { PlateBoxesToggle, PlateLayer } from './PlateOverlay';
 import CameraTrendChart from './CameraTrendChart';
 import WallView from './WallView';
 import FullPanel from './FullPanel';
@@ -81,6 +82,7 @@ function CameraTile({
 }: CameraTileProps) {
   const [status, setStatus] = useState<FeedStatus>('connecting');
   const [retryToken, setRetryToken] = useState(0);
+  const tileRef = useRef<HTMLDivElement | null>(null); // the tile's own element: the plate boxes read the picture inside it
 
   const shouldConnect = isActive || isSelectedForAnalysis || !hidden;
   const hasCached = hasCachedSnapshot(camera.id);
@@ -130,7 +132,7 @@ function CameraTile({
 
   if (layout === 'focus') {
     return (
-      <div className={cn('absolute inset-0', hidden && 'hidden', className)}>
+      <div ref={tileRef} className={cn('absolute inset-0', hidden && 'hidden', className)}>
         {/* Tactical Viewfinder Corner Reticles */}
         <div className="reticle-corner-tl" />
         <div className="reticle-corner-tr" />
@@ -138,6 +140,7 @@ function CameraTile({
         <div className="reticle-corner-br" />
 
         {feed}
+        <PlateLayer rootRef={tileRef} active={!hidden && status !== 'error'} layout="focus" />
         {cameraError && (
           <div className="absolute inset-0 z-50 bg-surface/95 backdrop-blur-sm flex flex-col items-center justify-center p-10 text-center">
             <div className="w-16 h-16 rounded-2xl bg-critical-soft flex items-center justify-center mb-5">
@@ -260,6 +263,7 @@ function CameraTile({
 
   return (
     <div
+      ref={tileRef}
       role="button"
       tabIndex={0}
       onClick={onSelect}
@@ -279,6 +283,7 @@ function CameraTile({
       <div className={cn('reticle-corner-br', isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-75')} />
 
       {feed}
+      <PlateLayer rootRef={tileRef} active={!hidden && status !== 'error'} layout="grid" />
 
       {status === 'connecting' && !hasCached && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-surface-muted animate-pulse">
@@ -533,6 +538,7 @@ export default function MonitorTab({
 
   const viewSwitcher = (
   <div className="ml-auto flex items-center gap-1 panel !p-1 bg-surface-muted border border-border rounded-xl">
+    <PlateBoxesToggle />
     <button
       onClick={() => onChangeViewMode('focus')}
       className={cn('btn-ghost !px-3 !py-1.5 !rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all active:scale-95 whitespace-nowrap', viewMode === 'focus' ? 'bg-surface text-ink shadow-xs' : 'text-ink-muted hover:text-ink')}

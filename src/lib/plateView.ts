@@ -46,6 +46,17 @@ export function containRect(cw: number, ch: number, aspect: number): { left: num
   return { left: (cw - width) / 2, top: 0, width, height: ch };
 }
 
+/**
+ * The same, for a picture shown "cover" (`object-cover`: it fills the box and the overflow is cropped, as in the Feed tiles). The rectangle
+ * can be larger than the box, with negative offsets; a box given as fractions of the picture lands on the plate only with this mapping.
+ */
+export function coverRect(cw: number, ch: number, aspect: number): { left: number; top: number; width: number; height: number } {
+  if (!(cw > 0) || !(ch > 0) || !(aspect > 0)) return { left: 0, top: 0, width: Math.max(0, cw), height: Math.max(0, ch) };
+  if (aspect > cw / ch) { const width = ch * aspect; return { left: (cw - width) / 2, top: 0, width, height: ch }; }
+  const height = cw / aspect;
+  return { left: 0, top: (ch - height) / 2, width: cw, height };
+}
+
 /** Keeps the latest read of each plate, newest first, at most `max` plates: the feed beside the picture. */
 export function mergeFeed(feed: Array<PlateView & { at: number }>, reads: PlateView[], at: number, max = 8): Array<PlateView & { at: number }> {
   const seen = new Set(reads.map((r) => r.plate));
